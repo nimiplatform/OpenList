@@ -1,60 +1,21 @@
-# Agent Instructions
+# AGENTS.md
 
-## Issues
+<!-- nimicoding:managed:agents:start -->
+# Nimi Coding Managed Block
 
-Before creating an issue, review the available issue templates in the `.github` directory.
+- Canonical product authority lives under `.nimi/spec/**` (`*.authority.yaml` or `*.authority.md` only). Keep derived and local verification output under `.nimi/local/**`; it is never product authority.
+- Invoke the pinned project-local CLI as `pnpm exec nimicoding` from the repository root (never a global `nimicoding` binary in `PATH`). Routine implementation against settled contracts needs no authority call; query on demand when editing `.nimi/spec/**` or resolving an authority, ownership, static-dependency, or explicit-link question.
+- Before editing authority, running authority or code queries, or adding `@nimi-authority` markers, read `.nimi/methodology/authority-authoring.yaml` on demand for full commands, budgets, boundaries, and examples.
+- After editing `.nimi/spec/**`, run `pnpm exec nimicoding authority fmt` on each changed file, then `pnpm exec nimicoding authority check .nimi/spec` on the complete canonical root. Refused, missing, or incomplete results supply no usable context; pause only decisions that depend on them.
+<!-- nimicoding:managed:agents:end -->
 
-When drafting the issue:
+<!-- nimi-app:managed:start -->
+## Nimi App development
 
-- Use the most appropriate template.
-- Follow the template structure.
-- Fill in all required sections.
-- Remove sections that the template explicitly marks as optional or not applicable.
-- Do not invent reproduction steps, logs, screenshots, or expected behavior.
-
-## Pull Requests
-
-Before creating a pull request, read `.github/PULL_REQUEST_TEMPLATE.md`.
-
-When drafting the pull request:
-
-- Follow the template structure.
-- Use the title format required by the template.
-- Fill in or remove each section according to the template guidance.
-- Include testing details, or explain why testing was not run.
-- Do not invent testing results.
-- Do not claim validation, verification, or review steps that were not actually performed.
-
-## Automated Contributions
-
-Fully automated contributions are not considered equivalent to normal community participation.
-
-A contribution may be considered fully automated if it is submitted through an automated agent, or if the submitting account participates in project discussions through an automated agent, without meaningful human review or intervention.
-
-When making this determination, maintainers may consider the overall behavior of the account, including but not limited to disclosed agent usage, interaction patterns, response characteristics, and other available evidence. No single factor is determinative.
-
-Maintainers reserve the right to accept, reject, modify, or reimplement any contribution independently of any action taken against the submitting account. Acceptance of a contribution does not imply acceptance of the submitting account or its contribution method. If an account is determined to be primarily operated through automated processes, we may need to restrict its future participation in contributions until that determination is rescinded.
-
-## Git Commits
-
-When creating commits, follow the repository `git-commit` skill rules:
-
-- Use Conventional Commits title format: `type(scope): subject`.
-- Allowed types: `feat`, `fix`, `refactor`, `perf`, `docs`, `style`, `test`, `build`, `ci`, `chore`, `revert`.
-- Use a meaningful scope based on the main module, package, or feature.
-- Write the subject in imperative mood and describe the actual change.
-- Use a concise Markdown list in the commit body, with each item describing one key change.
-- Do not invent changes that are not present in the diff.
-- Do not describe behavior, refactors, fixes, or tests that are not reflected in the commit.
-
-Include at most one `Co-authored-by` trailer that matches the AI assistant actually used to produce the change.
-
-Examples:
-
-- `Co-authored-by: Codex <267193182+codex@users.noreply.github.com>`
-- `Co-authored-by: GitHub Copilot <copilot@github.com>`
-- `Co-authored-by: Claude <81847+claude@users.noreply.github.com>`
-
-If you are not one of the listed assistants, do not add a `Co-authored-by` trailer.
-
-Instead, ask the human collaborator to provide the exact `Co-authored-by` trailer to use. Do not invent, infer, or generate one yourself.
+- For Nimi feasibility, integration, upgrades, Home introductions, verification or release, use the [App lifecycle guide](.agents/skills/nimi-app-lifecycle/SKILL.md) and the relevant scenario. Follow this App's own guides for business tasks.
+- Keep the user's scope and decisions. Audits and plans deliver evidence and recommendations. Implement only when authorized. Recheck earlier assumptions if inputs change.
+- `nimi.app.yaml` v2 declares intent. `package.json` supplies the version. Preserve the App's Host, product logic, accounts, registry ranges and licenses. Use the public SDK and App Shell for Nimi access.
+- **Keep integration non-intrusive and ownership clear**: Nimi Center (`<nimi-shell>`) owns sign-in, PC connection status, transient reconnect notices and model selection. Mount `<nimi-shell>` as an empty sibling (never wrap the App root) and gate Nimi actions on demand with `requireNimiRuntime()`. Do not add persistent Nimi status bars, connection badges or optional-slot nags to App headers, sidebars or onboarding. Unauthenticated usage, draft lifecycle and local/managed storage strategy belong strictly to the App, not Nimi.
+- Keep the English Home introduction in `NIMI_APP.md` and translations in `NIMI_APP.<lang>.md` for other languages. Keep App-specific instructions outside this managed block and the lifecycle skill directory.
+- Verify the actual user outcome. Report command checks separately and mark relevant unrun paths `NOT-VERIFIED` with their impact.
+<!-- nimi-app:managed:end -->
