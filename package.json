@@ -1,55 +1,58 @@
 {
   "name": "openlist",
-  "version": "4.1.0",
-  "license": "AGPL-3.0",
+  "version": "4.2.10",
   "private": true,
   "type": "module",
-  "description": "Local-first unified multi-storage virtual file explorer adapted from OpenList, featuring mounted storage drives with live quota bars, Storage Mounts Manager, List & Thumbnail Grid views, drag-and-drop local file import, rich inline Markdown/Code/JSON/CSV/Image/Audio preview, bilingual Chinese/English UI, an on-demand Nimi AI Drive Organizer & Document Assistant, and cross-app files integration.",
+  "license": "AGPL-3.0",
+  "description": "OpenList — Unified local & cloud storage file server and WebDAV engine (real Go + SQLite backend with embedded official OpenList Frontend) plus on-demand Nimi Storage Copilot and cross-app storage integration.",
   "author": "OpenList Team and contributors; Nimi adaptation contributors",
   "homepage": "https://github.com/nimiplatform/openlist",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nimiplatform/openlist.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nimiplatform/openlist/issues"
+  },
   "packageManager": "pnpm@10.34.9",
   "engines": {
-    "node": ">=24.24.0 <25.0.0",
-    "pnpm": ">=10.34.9"
+    "node": ">=24.24.0 <25.0.0"
   },
+  "main": "dist-electron/main.js",
   "scripts": {
     "dev": "nimi-app dev --shell electron",
     "dev:shell": "nimi-app dev",
+    "dev:electron": "nimi-app dev --shell electron",
     "dev:renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4483 --strictPort",
-    "dev:web-renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4483 --strictPort",
-    "dev:web": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4483 --strictPort",
-    "build": "vite build",
-    "build:web": "vite build --mode web --outDir dist-web",
-    "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "build": "node ./node_modules/vite/bin/vite.js build",
+    "build:backend": "node scripts/build-go-backend.mjs",
+    "build:electron": "node ./node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/bundle-electron-preload.mjs && node scripts/build-go-backend.mjs",
+    "build:electron:production": "node scripts/clean-electron-production.mjs && corepack pnpm run build && corepack pnpm run build:electron && node scripts/package-electron-production.mjs",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit && node ./node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "test:app": "vitest run",
     "sync": "nimi-app sync",
     "check": "nimi-app check",
-    "pack": "nimi-app pack"
+    "pack": "nimi-app pack",
+    "postinstall": "install-electron --no"
   },
   "dependencies": {
     "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0",
-    "lucide-react": "^1.89.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@nimiplatform/kit": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
     "@nimiplatform/app-tools": "^0.17.0",
-    "@nimiplatform/nimi-coding": "^0.7.1",
-    "@tailwindcss/vite": "^4.3.5",
-    "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^16.3.3",
-    "@types/node": "^24.19.5",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "jsdom": "^31.1.0",
-    "tailwindcss": "^4.3.5",
-    "typescript": "6.0.3",
-    "vite": "^8.4.2",
-    "vitest": "^5.1.2"
+    "@nimiplatform/nimi-coding": "0.7.1",
+    "@types/node": "^24.19.2",
+    "electron": "45.7.0",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^17.4.4",
+    "pngjs": "^7.0.0",
+    "typescript": "^5.9.2",
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
   }
 }

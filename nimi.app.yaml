@@ -4,50 +4,51 @@ profile: standalone
 app_id: io.github.nimiplatform.openlist
 public_slug: openlist
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: OpenList
-    summary: Local-first multi-storage virtual file explorer with live quota bars, Storage Mounts Manager, List & Grid views, drag-and-drop import, inline Markdown/Code/CSV/Image/Audio preview, bilingual ZH/EN UI, AI Drive Organizer, and cross-app files integration.
+    summary: Unified local and cloud storage explorer and WebDAV server powered by the real embedded Go and SQLite OpenList engine and official frontend, with on-demand Nimi Storage Copilot and cross-app storage integration.
   zh:
     display_name: OpenList 多存储文件列表
-    summary: 本地优先的统一多存储虚拟文件浏览器，支持实时存储配额、挂载管理、列表与缩略图视图、本地文件拖拽导入、Markdown/代码/CSV/图片/音频在线预览、中英文双语切换、AI 整理助手及跨应用文件集成。
+    summary: 统一本地与云端多存储文件列表与 WebDAV 服务，内置原版 Go 与 SQLite OpenList 引擎及官方前端界面，按需提供 Nimi AI 存储助手与跨应用存储集成。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: drive_assistant
+  - slot_id: assistant
     capability_contract: text.generate
-    label: AI Drive Organizer & Document Assistant
-    description: Performs natural-language file search, structured folder organization and tagging plans, and concise executive digests for files across mounted drives.
+    label: Storage Copilot
+    description: Provides grounded file organization plans, naming and tagging recommendations, storage mount diagnostics, and WebDAV/proxy rule advice from live OpenList storage mounts and directory listings.
     required: true
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData in the local OS user / Nimi host installation profile (openlist-data/data.db, config.json, .nimi-admin-secret, bleve/, temp/, log/)
+      purpose: Machine-local OpenList SQLite database (storages, users, metadata, settings), loopback server configuration, per-profile local admin credential, and search/temp caches (not isolated per Nimi account)
+      expected_size_band: A few MB to hundreds of MB depending on indexed files and local caches
+    - path_pattern: openlist-data/files/ inside Electron userData plus any user-mounted local directories
+      purpose: Default local storage mount folder and user-configured local storage paths managed through OpenList
+      expected_size_band: Depends on user stored files
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4483
-  web:
-    command: pnpm run dev:web-renderer
-    local_port: 4483
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/openlist-nimi-shell-win32-x64
+      runtime_entry: payload/openlist-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/openlist-nimi-shell-darwin-arm64
+      runtime_entry: payload/openlist-nimi-shell.app/Contents/MacOS/openlist-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -64,10 +65,10 @@ safety_profile:
         export_visible_marking: absent
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
-    user_content_sharing: none
+    third_party_account: optional
+    user_content_sharing: private
     commercial_features: []
     sensitive_data_categories: []
   high_impact_decision_uses: []

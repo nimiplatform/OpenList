@@ -1,3 +1,39 @@
+# Upstream OpenList Go ignores
+.idea/
+.DS_Store
+Thumbs.db
+output/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.db
+*.db-shm
+*.db-wal
+*.bin
+*.test
+*.out
+/bin/*
+*.json
+!renovate.json
+!package.json
+!tsconfig.json
+!tsconfig.electron.json
+/build
+/data/
+/tmp/
+/log/
+/lang/
+/imgs/
+/daemon/
+/public/dist/*
+!/public/dist/README.md
+.VSCodeCounter
+*.syso
+
+# Nimi Electron & frontend build artifacts
 node_modules/
 .vite/
 dist/
@@ -9,5 +45,3 @@ dist-mobile/
 .nimi/local/
 coverage/
 *.log
-.DS_Store
-Thumbs.db
