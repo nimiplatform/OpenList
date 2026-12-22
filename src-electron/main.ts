@@ -13,6 +13,7 @@ import {
   dispatchStorageIntegrationOperation,
   OpenListStorageCompanion,
 } from './storage-companion.js';
+import { createOpenListSessionLifecycle } from './session-lifecycle.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
 
@@ -57,10 +58,17 @@ const developmentRendererUrl = readDevelopmentRendererUrl();
 const rendererUrl = developmentRendererUrl || productionRendererUrl;
 const allowedRendererUrls = [rendererUrl];
 
-let resettingRenderer = false;
-let quitting = false;
-let backend: OpenListBackend | undefined;
-let storageCompanion: OpenListStorageCompanion | undefined;
+let quitTeardownStarted = false;
+
+const sessionLifecycle = createOpenListSessionLifecycle({
+  createBackend: () => new OpenListBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE, {
+    siteUrl: OPENLIST_GUI_PREFIX,
+    autoMountDefaultLocal: true,
+  }),
+  createCompanion: (activeBackend) => new OpenListStorageCompanion(activeBackend),
+  getAllWindows: () => BrowserWindow.getAllWindows(),
+  createMainWindow,
+});
 
 app.setName('OpenList');
 if (process.platform === 'win32') {
@@ -111,17 +119,7 @@ void app.whenReady().then(async () => {
     app.dock?.setIcon(windowIcon);
   }
 
-  backend = new OpenListBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE, {
-    siteUrl: OPENLIST_GUI_PREFIX,
-    autoMountDefaultLocal: true,
-  });
-  storageCompanion = new OpenListStorageCompanion(backend);
-
-  try {
-    await backend.waitForReady();
-  } catch (error) {
-    process.stderr.write(`[openlist-backend] ${error instanceof Error ? error.message : String(error)}\n`);
-  }
+  await sessionLifecycle.startBackend();
 
   registerNimiElectronAppBridge({
     chromeHost,
@@ -129,52 +127,59 @@ void app.whenReady().then(async () => {
     allowedRendererUrls,
     assetMediaPlatform: { protocol, webRequest: session.defaultSession.webRequest, webContents },
     ipcMain,
-    onSessionInvalidated: resetAccountScopedRenderer,
+    onSessionInvalidated: (cause) => {
+      void sessionLifecycle.handleSessionInvalidated(cause);
+    },
   });
 
   ipcMain.handle('openlist:get-server-info', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getBackend();
+    if (!activeBackend) {
       throw new Error('OpenList server is not running.');
     }
-    return backend.waitForReady();
+    return activeBackend.waitForReady();
   });
 
   ipcMain.handle('openlist:get-storage-snapshot', async (event, payload: { activePath?: unknown }) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getBackend();
+    if (!activeBackend) {
       throw new Error('OpenList server is not running.');
     }
     const activePath = typeof payload?.activePath === 'string' && payload.activePath.trim()
       ? payload.activePath.trim()
       : '/';
-    return backend.getStorageSnapshot(activePath);
+    return activeBackend.getStorageSnapshot(activePath);
   });
 
   ipcMain.handle('openlist:list-files', async (event, payload: { path?: unknown }) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getBackend();
+    if (!activeBackend) {
       throw new Error('OpenList server is not running.');
     }
     const cleanPath = sanitizeVirtualPath(payload?.path, { allowUndefined: true });
-    return backend.listFiles(cleanPath, { page: 1, perPage: 100 });
+    return activeBackend.listFiles(cleanPath, { page: 1, perPage: 100 });
   });
 
   ipcMain.handle('openlist:open-data-dir', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getBackend();
+    if (!activeBackend) {
       return false;
     }
-    const errText = await shell.openPath(backend.getDataDir());
+    const errText = await shell.openPath(activeBackend.getDataDir());
     return errText === '';
   });
 
   ipcMain.handle('openlist:open-default-files-dir', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getBackend();
+    if (!activeBackend) {
       return false;
     }
-    const errText = await shell.openPath(backend.getDefaultFilesDir());
+    const errText = await shell.openPath(activeBackend.getDefaultFilesDir());
     return errText === '';
   });
 
@@ -182,12 +187,13 @@ void app.whenReady().then(async () => {
     'openlist:storage-op',
     async (event, payload: { operation?: unknown; inputJson?: unknown }) => {
       assertAllowedIpcSender(event);
-      if (!storageCompanion) {
+      const activeCompanion = sessionLifecycle.getStorageCompanion();
+      if (!activeCompanion) {
         throw new Error('OPENLIST_UNAVAILABLE');
       }
       const operation = typeof payload?.operation === 'string' ? payload.operation : '';
       const inputJson = typeof payload?.inputJson === 'string' ? payload.inputJson : '{}';
-      return dispatchStorageIntegrationOperation(storageCompanion, operation, inputJson);
+      return dispatchStorageIntegrationOperation(activeCompanion, operation, inputJson);
     },
   );
 
@@ -203,14 +209,15 @@ void app.whenReady().then(async () => {
       if ((origin && origin !== renderer.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
         return new Response(null, { status: 403 });
       }
-      if (!backend) {
+      const activeBackend = sessionLifecycle.getBackend();
+      if (!activeBackend) {
         return Response.json(
           { error: 'Embedded OpenList server is not running.' },
           { status: 503 },
         );
       }
       try {
-        return await backend.proxyRequest(url.pathname, url.search, request, renderer.origin);
+        return await activeBackend.proxyRequest(url.pathname, url.search, request, renderer.origin);
       } catch (error) {
         process.stderr.write(`[openlist-proxy] ${error instanceof Error ? error.message : String(error)}\n`);
         return Response.json(
@@ -240,53 +247,41 @@ void app.whenReady().then(async () => {
 
   await createMainWindow();
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createMainWindow();
+    if (BrowserWindow.getAllWindows().length === 0 && !sessionLifecycle.isQuitting()) {
+      void (async () => {
+        if (!sessionLifecycle.getBackend()) {
+          await sessionLifecycle.startBackend();
+        }
+        if (!sessionLifecycle.isQuitting() && BrowserWindow.getAllWindows().length === 0) {
+          await createMainWindow();
+        }
+      })().catch((error: unknown) => {
+        process.stderr.write(`[openlist-activate] ${error instanceof Error ? error.message : String(error)}\n`);
+      });
     }
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && !resettingRenderer && BrowserWindow.getAllWindows().length === 0) {
+  if (
+    process.platform !== 'darwin'
+    && !sessionLifecycle.isResettingRenderer()
+    && BrowserWindow.getAllWindows().length === 0
+  ) {
     app.quit();
   }
 });
 
 app.on('before-quit', (event) => {
-  if (quitting) {
+  if (quitTeardownStarted) {
     return;
   }
-  quitting = true;
-  const activeBackend = backend;
-  backend = undefined;
-  storageCompanion = undefined;
-  if (activeBackend) {
-    event.preventDefault();
-    void activeBackend.stopAsync().finally(() => {
-      app.quit();
-    });
-  }
+  quitTeardownStarted = true;
+  event.preventDefault();
+  void sessionLifecycle.handleBeforeQuit().finally(() => {
+    app.quit();
+  });
 });
-
-// Resets only the renderer's Nimi AI / Integration session (unregistering storage.v1);
-// machine-local app-owned-os-storage openlist-data and user mounted folders remain on this PC.
-function resetAccountScopedRenderer(): void {
-  const windows = BrowserWindow.getAllWindows();
-  if (quitting || windows.length === 0) {
-    return;
-  }
-  resettingRenderer = true;
-  try {
-    for (const win of windows) {
-      win.destroy();
-    }
-    void createMainWindow().catch((error: unknown) => {
-      process.stderr.write(`[nimi-app-session-reset] ${error instanceof Error ? error.message : String(error)}\n`);
-    });
-  } finally {
-    resettingRenderer = false;
-  }
-}
 
 async function createMainWindow(): Promise<void> {
   const renderer = new URL(rendererUrl);

@@ -124,6 +124,13 @@ export interface OpenListFsListResult {
   readonly items: readonly OpenListFileItem[];
 }
 
+export interface OpenListFileDetail extends OpenListFileItem {
+  readonly rawUrl: string;
+  readonly provider: string;
+  readonly sign: string;
+  readonly readme: string;
+}
+
 export interface OpenListStorageSnapshot {
   readonly capturedAt: string;
   readonly version: string;
@@ -157,6 +164,31 @@ export function shouldProxyToOpenList(pathname: string, prefix = OPENLIST_GUI_PR
     return true;
   }
   return pathname === normalized || pathname.startsWith(`${normalized}/`);
+}
+
+/**
+ * Validates file download/proxy routes (`/d/*`, `/p/*`) before forwarding to the
+ * embedded OpenList Go server so raw or percent-encoded traversal sequences fail closed.
+ */
+export function validateOpenListProxyPath(pathname: string, prefix = OPENLIST_GUI_PREFIX): void {
+  const normalizedPrefix = normalizeSiteUrlPrefix(prefix);
+  let subpath = pathname;
+  if (normalizedPrefix) {
+    if (pathname === normalizedPrefix) {
+      subpath = '/';
+    } else if (pathname.startsWith(`${normalizedPrefix}/`)) {
+      subpath = pathname.slice(normalizedPrefix.length);
+    } else {
+      return;
+    }
+  }
+
+  const fileRouteMatch = subpath.match(/^\/(?:d|p)(\/.*)?$/u);
+  if (!fileRouteMatch) {
+    return;
+  }
+  const virtualFilePath = fileRouteMatch[1] ?? '/';
+  sanitizeVirtualPath(virtualFilePath);
 }
 
 /**
@@ -362,6 +394,7 @@ export class OpenListBackend {
   private adminSecret = '';
   private adminToken = '';
   private tokenIssuedAt = 0;
+  private stopPromise?: Promise<void>;
 
   constructor(
     private readonly appRoot: string,
@@ -955,6 +988,49 @@ export class OpenListBackend {
     };
   }
 
+  async getFileInfo(virtualPath: string): Promise<OpenListFileDetail> {
+    const info = await this.ready;
+    const cleanPath = sanitizeVirtualPath(virtualPath);
+    const envelope = await this.requestApiEnvelope<
+      OpenListFsObject & {
+        readonly raw_url?: string;
+        readonly provider?: string;
+        readonly readme?: string;
+      }
+    >(info.port, '/api/fs/get', {
+      method: 'POST',
+      body: {
+        path: cleanPath,
+        password: '',
+      },
+    });
+
+    if (envelope.code !== 200 || !envelope.data) {
+      if (envelope.code === 404 || /not found|no such/iu.test(envelope.message)) {
+        throw new Error('OPENLIST_PATH_NOT_FOUND');
+      }
+      if (envelope.code === 403) {
+        throw new Error('OPENLIST_ACCESS_DENIED');
+      }
+      throw new Error(`OpenList /api/fs/get failed (${envelope.code}): ${envelope.message}`);
+    }
+
+    const obj = envelope.data;
+    return {
+      name: obj.name || path.posix.basename(cleanPath),
+      path: cleanPath,
+      size: typeof obj.size === 'number' ? obj.size : 0,
+      isDir: obj.is_dir === true,
+      modified: obj.modified || '',
+      created: obj.created || '',
+      type: typeof obj.type === 'number' ? obj.type : 0,
+      rawUrl: typeof obj.raw_url === 'string' ? obj.raw_url : '',
+      provider: typeof obj.provider === 'string' && obj.provider ? obj.provider : 'unknown',
+      sign: typeof obj.sign === 'string' ? obj.sign : '',
+      readme: typeof obj.readme === 'string' ? obj.readme : '',
+    };
+  }
+
   async getStorageSnapshot(activePath = '/'): Promise<OpenListStorageSnapshot> {
     const info = await this.ready;
     let cleanPath = '/';
@@ -1007,6 +1083,15 @@ export class OpenListBackend {
     request: Request,
     rendererOrigin: string,
   ): Promise<Response> {
+    try {
+      validateOpenListProxyPath(pathname, this.siteUrlPrefix);
+    } catch {
+      return Response.json(
+        { error: 'Invalid OpenList storage path.' },
+        { status: 403 },
+      );
+    }
+
     const info = await this.ready;
     const signal = AbortSignal.any([request.signal, this.lifetime.signal]);
     signal.throwIfAborted();
@@ -1074,6 +1159,8 @@ export class OpenListBackend {
       this.lifetime.abort();
     }
     this.activeInfo = undefined;
+    this.adminToken = '';
+    this.tokenIssuedAt = 0;
     const child = this.child;
     this.child = undefined;
     if (child && !child.killed && child.exitCode === null) {
@@ -1090,55 +1177,66 @@ export class OpenListBackend {
   }
 
   async stopAsync(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
     const child = this.child;
     if (!this.lifetime.signal.aborted) {
       this.lifetime.abort();
     }
     this.activeInfo = undefined;
+    this.adminToken = '';
+    this.tokenIssuedAt = 0;
     this.child = undefined;
 
     if (!child || child.exitCode !== null) {
       return;
     }
 
-    const waitForExit = (timeoutMs: number): Promise<boolean> =>
-      new Promise<boolean>((resolve) => {
-        if (child.exitCode !== null) {
-          resolve(true);
-          return;
-        }
-        const timer = setTimeout(() => {
-          child.off('exit', onExit);
-          resolve(child.exitCode !== null);
-        }, timeoutMs);
-        const onExit = (): void => {
-          clearTimeout(timer);
-          resolve(true);
-        };
-        child.once('exit', onExit);
-      });
-
-    try {
-      child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
-    } catch {
-      // Ignore kill errors if process already exited.
-    }
-
-    const exited = await waitForExit(3_000);
-    if (!exited && child.exitCode === null) {
-      if (process.platform === 'win32' && child.pid) {
-        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-          stdio: 'ignore',
-          windowsHide: true,
+    const stopTask = (async (): Promise<void> => {
+      const waitForExit = (timeoutMs: number): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          if (child.exitCode !== null) {
+            resolve(true);
+            return;
+          }
+          const timer = setTimeout(() => {
+            child.off('exit', onExit);
+            resolve(child.exitCode !== null);
+          }, timeoutMs);
+          const onExit = (): void => {
+            clearTimeout(timer);
+            resolve(true);
+          };
+          child.once('exit', onExit);
         });
-      } else {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Process already exited.
-        }
+
+      try {
+        child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
+      } catch {
+        // Ignore kill errors if process already exited.
       }
-      await waitForExit(2_000);
-    }
+
+      const exited = await waitForExit(3_000);
+      if (!exited && child.exitCode === null) {
+        if (process.platform === 'win32' && child.pid) {
+          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+        } else {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }
+        await waitForExit(2_000);
+      }
+    })();
+
+    this.stopPromise = stopTask;
+    return stopTask;
   }
 }

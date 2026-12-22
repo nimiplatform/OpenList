@@ -10,6 +10,10 @@ import {
   type NimiIntegrationProviderOperation,
 } from '@nimiplatform/sdk/app';
 import { getOpenListHostBridge } from './openlist-api.js';
+import {
+  createOpenListShellLifecycleController,
+  type OpenListShellLifecycleController,
+} from './shell-lifecycle.js';
 
 export const OPENLIST_STORAGE_INTEGRATION_ID = 'io.github.nimiplatform.openlist.storage.v1';
 export const OPENLIST_STORAGE_DISPLAY_NAME = 'OpenList · Unified Storage';
@@ -197,6 +201,7 @@ export function attachOpenListStorageProvider(
   let activeController: AbortController | null = null;
   let activeScopeRef: NimiAppScope | null = null;
   let boundShell: NimiShellElement | null = null;
+  let lifecycleController: OpenListShellLifecycleController | null = null;
 
   const stopCurrent = (): void => {
     activeController?.abort();
@@ -236,21 +241,23 @@ export function attachOpenListStorageProvider(
       });
   };
 
-  const onScopeChange = (event: Event): void => {
-    const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
-    startForScope(detail?.scope ?? null);
-  };
-
-  const onRevoked = (): void => {
-    stopCurrent();
-  };
-
   const bind = (shell: NimiShellElement): void => {
     if (disposed || boundShell === shell) return;
     boundShell = shell;
-    shell.addEventListener('nimi:scope-change', onScopeChange);
-    shell.addEventListener('nimi:revoked', onRevoked);
-    startForScope(shell.scope);
+    lifecycleController = createOpenListShellLifecycleController(shell, {
+      onConnected: (detail) => {
+        startForScope(detail.scope);
+      },
+      onTransientDisconnect: () => {
+        stopCurrent();
+      },
+      onDisconnected: () => {
+        stopCurrent();
+      },
+      onAccountRevoked: () => {
+        stopCurrent();
+      },
+    });
   };
 
   const immediate = options.shell ?? getNimiShell();
@@ -265,10 +272,8 @@ export function attachOpenListStorageProvider(
   return () => {
     disposed = true;
     stopCurrent();
-    if (boundShell) {
-      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
-      boundShell.removeEventListener('nimi:revoked', onRevoked);
-      boundShell = null;
-    }
+    lifecycleController?.destroy();
+    lifecycleController = null;
+    boundShell = null;
   };
 }

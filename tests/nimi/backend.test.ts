@@ -10,6 +10,7 @@ import {
   sanitizeVirtualPath,
   shouldProxyToOpenList,
   toSanitizedMountSummary,
+  validateOpenListProxyPath,
 } from '../../src-electron/backend.js';
 import {
   dispatchStorageIntegrationOperation,
@@ -305,6 +306,223 @@ describe('OpenList Electron backend & live upstream Go + SQLite server', () => {
       expect(meJson.code).toBe(200);
       expect(meJson.data?.username).toBe('admin');
       expect(meJson.data?.role).toBe(2);
+
+      await backend.stopAsync();
+      if (pid) {
+        expect(isPidAlive(pid)).toBe(false);
+      }
+    } finally {
+      await backend.stopAsync();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('browses synthetic temp mount directories, previews files via /api/fs/get, verifies exact file readback, and denies path escape outside mount root', async () => {
+    // Unit-check proxy route path validation (allow valid Unicode/spaces; fail closed on traversal).
+    expect(() => validateOpenListProxyPath('/openlist/p/synthetic-vault/docs/my%20guide.md')).not.toThrow();
+    expect(() => validateOpenListProxyPath('/openlist/d/synthetic-vault/%E6%96%87%E6%A1%A3.txt')).not.toThrow();
+    expect(() => validateOpenListProxyPath('/openlist/api/fs/list')).not.toThrow();
+    for (const badProxyPath of [
+      '/openlist/p/synthetic-vault/../outside-secret.txt',
+      '/openlist/p/synthetic-vault/%2e%2e/outside-secret.txt',
+      '/openlist/d/synthetic-vault/%2e%2e/outside-secret.txt',
+      '/openlist/p/synthetic-vault/..%5coutside-secret.txt',
+      '/openlist/d/synthetic-vault/sub%2f..%2foutside-secret.txt',
+      '/openlist/p/synthetic-vault/null%00.txt',
+    ]) {
+      expect(() => validateOpenListProxyPath(badProxyPath)).toThrow('OPENLIST_INVALID_PATH');
+    }
+
+    const repoRoot = process.cwd();
+    const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'openlist-nimi-mount-safety-'));
+    const tempDataDir = path.join(tempRoot, 'openlist-data');
+    const mountRoot = path.join(tempRoot, 'mount-root');
+    const guidesDir = path.join(mountRoot, 'docs', 'guides');
+    const dataSubDir = path.join(mountRoot, 'data');
+    mkdirSync(guidesDir, { recursive: true });
+    mkdirSync(dataSubDir, { recursive: true });
+
+    const welcomeContent = '# OpenList Synthetic Mount\nLine 2: Exact UTF-8 readback ✓\n';
+    const jsonContent = JSON.stringify({ mount: 'synthetic-vault', revision: 42, safe: true }, null, 2) + '\n';
+    const outsideSecret = 'OUTSIDE_MOUNT_ROOT_SENTINEL_NEVER_EXPOSE_987654321\n';
+
+    writeFileSync(path.join(guidesDir, 'welcome.md'), welcomeContent, 'utf8');
+    writeFileSync(path.join(dataSubDir, 'config.json'), jsonContent, 'utf8');
+    // Sibling file strictly OUTSIDE mountRoot to test path-escape denial.
+    writeFileSync(path.join(tempRoot, 'outside-secret.txt'), outsideSecret, 'utf8');
+
+    const backend = new OpenListBackend(repoRoot, tempRoot, false, {
+      dataDir: tempDataDir,
+      siteUrl: OPENLIST_GUI_PREFIX,
+      preferredPort: 0,
+      autoMountDefaultLocal: true,
+      startupTimeoutMs: 30_000,
+    });
+    const companion = new OpenListStorageCompanion(backend);
+
+    try {
+      await backend.waitForReady();
+      const pid = backend.getPid();
+
+      const mountId = await backend.createLocalMount({
+        mountPath: '/synthetic-vault',
+        rootFolderPath: mountRoot,
+        remark: 'Synthetic temp mount for browse/preview/readback verification',
+      });
+      expect(mountId).toBeGreaterThan(0);
+
+      // 1. Select mount item from root listing via proxied /openlist/api/fs/list
+      const rootRes = await backend.proxyRequest(
+        '/openlist/api/fs/list',
+        '',
+        new Request('https://openlist.invalid/openlist/api/fs/list', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: '/', password: '', page: 1, per_page: 50, refresh: false }),
+        }),
+        'https://openlist.invalid',
+      );
+      expect(rootRes.status).toBe(200);
+      const rootBody = (await rootRes.json()) as {
+        code: number;
+        data?: { content?: Array<{ name: string; is_dir: boolean }> };
+      };
+      expect(rootBody.code).toBe(200);
+      expect(rootBody.data?.content?.some((item) => item.name === 'synthetic-vault' && item.is_dir)).toBe(true);
+
+      // 2. Browse nested directories under the selected mount
+      const mountListing = await backend.listFiles('/synthetic-vault');
+      expect(mountListing.path).toBe('/synthetic-vault');
+      expect(mountListing.provider).toBe('Local');
+      expect(mountListing.items.map((i) => i.name).sort()).toEqual(['data', 'docs']);
+
+      const guidesListing = await backend.listFiles('/synthetic-vault/docs/guides');
+      expect(guidesListing.path).toBe('/synthetic-vault/docs/guides');
+      expect(guidesListing.items).toHaveLength(1);
+      expect(guidesListing.items[0]?.name).toBe('welcome.md');
+      expect(guidesListing.items[0]?.path).toBe('/synthetic-vault/docs/guides/welcome.md');
+      expect(guidesListing.items[0]?.size).toBe(Buffer.byteLength(welcomeContent, 'utf8'));
+
+      // 3. Preview file via proxied /openlist/api/fs/get and backend.getFileInfo
+      const getPreviewRes = await backend.proxyRequest(
+        '/openlist/api/fs/get',
+        '',
+        new Request('https://openlist.invalid/openlist/api/fs/get', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: '/synthetic-vault/docs/guides/welcome.md', password: '' }),
+        }),
+        'https://openlist.invalid',
+      );
+      expect(getPreviewRes.status).toBe(200);
+      const previewJson = (await getPreviewRes.json()) as {
+        code: number;
+        data?: { name: string; size: number; is_dir: boolean; provider: string; raw_url: string };
+      };
+      expect(previewJson.code).toBe(200);
+      expect(previewJson.data?.name).toBe('welcome.md');
+      expect(previewJson.data?.is_dir).toBe(false);
+      expect(previewJson.data?.size).toBe(Buffer.byteLength(welcomeContent, 'utf8'));
+      expect(previewJson.data?.provider).toBe('Local');
+      expect(previewJson.data?.raw_url).toMatch(/^https:\/\/openlist\.invalid\/openlist\/p\/synthetic-vault\/docs\/guides\/welcome\.md/u);
+      expect(previewJson.data?.raw_url).not.toContain('127.0.0.1');
+
+      const directDetail = await backend.getFileInfo('/synthetic-vault/data/config.json');
+      expect(directDetail.name).toBe('config.json');
+      expect(directDetail.path).toBe('/synthetic-vault/data/config.json');
+      expect(directDetail.size).toBe(Buffer.byteLength(jsonContent, 'utf8'));
+      expect(directDetail.isDir).toBe(false);
+      expect(directDetail.provider).toBe('Local');
+
+      // 4. Verify exact byte-for-byte file readback via preview raw_url (/p/*) and signed download route (/d/*)
+      const rawUrl = new URL(previewJson.data!.raw_url);
+      const readbackPreviewRes = await backend.proxyRequest(
+        rawUrl.pathname,
+        rawUrl.search,
+        new Request(rawUrl.href, { method: 'GET' }),
+        'https://openlist.invalid',
+      );
+      expect(readbackPreviewRes.status).toBe(200);
+      expect(await readbackPreviewRes.text()).toBe(welcomeContent);
+
+      // Unsigned /d/* request is rejected when sign_all is active, preserving OpenList service permissions.
+      expect(directDetail.sign.length).toBeGreaterThan(0);
+      const unsignedDownloadRes = await backend.proxyRequest(
+        '/openlist/d/synthetic-vault/data/config.json',
+        '',
+        new Request('https://openlist.invalid/openlist/d/synthetic-vault/data/config.json', { method: 'GET' }),
+        'https://openlist.invalid',
+      );
+      expect(unsignedDownloadRes.status).toBe(401);
+
+      const signedQuery = `?sign=${encodeURIComponent(directDetail.sign)}`;
+      const readbackDownloadRes = await backend.proxyRequest(
+        '/openlist/d/synthetic-vault/data/config.json',
+        signedQuery,
+        new Request(`https://openlist.invalid/openlist/d/synthetic-vault/data/config.json${signedQuery}`, {
+          method: 'GET',
+        }),
+        'https://openlist.invalid',
+      );
+      expect(readbackDownloadRes.status).toBe(200);
+      expect(await readbackDownloadRes.text()).toBe(jsonContent);
+
+      // 5. Path-escape denial across /api/fs/list, /api/fs/get, /p/*, /d/*, backend helpers, and storage.v1
+      const traversalListRes = await backend.proxyRequest(
+        '/openlist/api/fs/list',
+        '',
+        new Request('https://openlist.invalid/openlist/api/fs/list', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: '/synthetic-vault/..', password: '', page: 1, per_page: 50 }),
+        }),
+        'https://openlist.invalid',
+      );
+      const traversalListText = await traversalListRes.text();
+      expect(JSON.parse(traversalListText).code).toBe(403);
+      expect(traversalListText).not.toContain('outside-secret.txt');
+
+      const traversalGetRes = await backend.proxyRequest(
+        '/openlist/api/fs/get',
+        '',
+        new Request('https://openlist.invalid/openlist/api/fs/get', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: '/synthetic-vault/../outside-secret.txt', password: '' }),
+        }),
+        'https://openlist.invalid',
+      );
+      const traversalGetText = await traversalGetRes.text();
+      expect(JSON.parse(traversalGetText).code).toBe(403);
+      expect(traversalGetText).not.toContain(outsideSecret.trim());
+
+      for (const escapeRoute of [
+        '/openlist/p/synthetic-vault/%2e%2e/outside-secret.txt',
+        '/openlist/d/synthetic-vault/%2e%2e/outside-secret.txt',
+        '/openlist/p/synthetic-vault/..%5coutside-secret.txt',
+        '/openlist/d/synthetic-vault/../outside-secret.txt',
+      ]) {
+        const escapeRes = await backend.proxyRequest(
+          escapeRoute,
+          '',
+          new Request(`https://openlist.invalid${escapeRoute}`, { method: 'GET' }),
+          'https://openlist.invalid',
+        );
+        expect(escapeRes.status).toBe(403);
+        const bodyText = await escapeRes.text();
+        expect(bodyText).not.toContain(outsideSecret.trim());
+      }
+
+      await expect(backend.getFileInfo('/synthetic-vault/../outside-secret.txt')).rejects.toThrow('OPENLIST_INVALID_PATH');
+      await expect(backend.listFiles('/synthetic-vault/%2e%2e')).rejects.toThrow('OPENLIST_INVALID_PATH');
+      await expect(
+        dispatchStorageIntegrationOperation(
+          companion,
+          'storage.list_files',
+          JSON.stringify({ path: '/synthetic-vault/%2e%2e/outside-secret.txt' }),
+        ),
+      ).rejects.toThrow('OPENLIST_INVALID_PATH');
 
       await backend.stopAsync();
       if (pid) {

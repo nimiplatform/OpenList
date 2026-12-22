@@ -8,6 +8,7 @@ const REPO_ROOT = fileURLToPath(new URL('.', import.meta.url));
 export default defineConfig({
   root: REPO_ROOT,
   base: './',
+  publicDir: false,
   cacheDir: resolve(REPO_ROOT, '.vite'),
   plugins: [nimiAppVitePlugin({ root: REPO_ROOT })],
   build: {
