@@ -3,12 +3,7 @@ import { registerNimiShellElements } from '@nimiplatform/app-shell/runtime';
 export {
   attachOpenListScopeLifecycle,
   createOpenListShellLifecycleController,
-  isExplicitSignOutSnapshot,
-  isRevocationReasonCode,
-  isSnapshotRevoked,
   OPENLIST_APP_ID,
-  resolveNimiViewKey,
-  REVOCATION_REASON_CODES,
   type NimiScopeChangeDetail,
   type OpenListScopeLifecycleHandlers,
   type OpenListShellLifecycleController,
