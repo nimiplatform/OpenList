@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const forceRebuild = process.argv.includes('--force');
 const forceFrontend = process.argv.includes('--force-frontend');
 const exeName = process.platform === 'win32' ? 'openlist.exe' : 'openlist';
 const outDir = path.join(appRoot, 'dist-electron', 'bin');
@@ -80,35 +79,6 @@ function resolveGitCommit() {
     windowsHide: true,
   });
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : 'nimi';
-}
-
-function latestMtimeMs(targetPath, matcher = null) {
-  if (!existsSync(targetPath)) {
-    return 0;
-  }
-  const stat = statSync(targetPath);
-  if (!stat.isDirectory()) {
-    return stat.mtimeMs;
-  }
-  let latest = stat.mtimeMs;
-  for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
-    if (
-      entry.name === 'node_modules'
-      || entry.name === '.git'
-      || entry.name === 'dist'
-      || entry.name === 'dist-electron'
-      || entry.name === 'dist-electron-package'
-    ) {
-      continue;
-    }
-    const child = path.join(targetPath, entry.name);
-    if (entry.isDirectory()) {
-      latest = Math.max(latest, latestMtimeMs(child, matcher));
-    } else if (!matcher || matcher(entry.name)) {
-      latest = Math.max(latest, statSync(child).mtimeMs);
-    }
-  }
-  return latest;
 }
 
 async function resolveOfficialFrontendRelease() {
@@ -211,26 +181,6 @@ function readCachedFrontendVersion() {
 
 await ensureOfficialFrontendCached();
 
-const isGoSource = (name) => name.endsWith('.go') || name === 'go.mod' || name === 'go.sum';
-
-if (!forceRebuild && existsSync(outBinary)) {
-  const binaryMtime = statSync(outBinary).mtimeMs;
-  const sourceMtime = Math.max(
-    latestMtimeMs(path.join(appRoot, 'main.go'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'go.mod'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'go.sum'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'cmd'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'drivers'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'internal'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'pkg'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'server'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'public')),
-  );
-  if (binaryMtime >= sourceMtime) {
-    process.stdout.write(`[openlist] Go backend binary up-to-date: ${outBinary}\n`);
-    process.exit(0);
-  }
-}
 
 mkdirSync(outDir, { recursive: true });
 const pkg = JSON.parse(readFileSync(path.join(appRoot, 'package.json'), 'utf8'));

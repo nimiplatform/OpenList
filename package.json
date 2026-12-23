@@ -30,7 +30,7 @@
     "build:electron:production": "node scripts/clean-electron-production.mjs && corepack pnpm run build && corepack pnpm run build:electron && node scripts/package-electron-production.mjs",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit && node ./node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
-    "test:app": "vitest run",
+    "test:app": "corepack pnpm run build:backend && vitest run",
     "sync": "nimi-app sync",
     "check": "nimi-app check",
     "pack": "nimi-app pack",
