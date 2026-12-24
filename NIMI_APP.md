@@ -39,6 +39,6 @@ When connected to Nimi Runtime, OpenList passively registers the Nimi Integratio
 
 ## Help & Upstream Project
 
-- Nimi adaptation repository & issue tracker: https://github.com/nimiplatform/openlist/issues
+- [Nimi fork](https://github.com/nimiplatform/OpenList) · [Report an issue](https://github.com/nimiplatform/nimi/issues)
 - Upstream OpenList project (AGPL-3.0 License): https://github.com/OpenListTeam/OpenList
 - Official OpenList documentation: https://doc.oplist.org/
