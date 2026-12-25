@@ -45,3 +45,4 @@ dist-mobile/
 .nimi/local/
 coverage/
 *.log
+!.github/nimi-app-build.json
